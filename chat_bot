@@ -1,204 +1,99 @@
 import os
-import time
-import dotenv
-from openai import OpenAI
+from pathlib import Path
 
-dotenv.load_dotenv()
+from dotenv import load_dotenv
+from openai import OpenAI, AuthenticationError, APIError
+
+# Load .env from the same folder as this script, regardless of VS Code's
+# current working directory.
+env_path = Path(__file__).resolve().with_name(".env")
+load_dotenv(env_path)
 
 
 class ChatBot:
     def __init__(self):
-
-        api_key = os.getenv("GROQ_API_KEY")
+        api_key = os.getenv("GROQ_API_KEY", "").strip()
 
         if not api_key:
             raise ValueError(
-                "GROQ_API_KEY not found. Check your .env file."
+                f"GROQ_API_KEY was not found. Add it to {env_path}"
             )
 
-        print("API Key Loaded Successfully")
-
-        self.llm = OpenAI(
+        self.client = OpenAI(
             api_key=api_key,
-            base_url="https://api.groq.com/openai/v1"
+            base_url="https://api.groq.com/openai/v1",
         )
-
+        self.model = "openai/gpt-oss-120b"
         self.messages = [
             {
                 "role": "system",
                 "content": (
-                    "You are a helpful assistant. "
-                    "Your name is neon_bot. "
-                    "Introduce yourself in the first response. "
+                    "You are a helpful assistant named neon_bot. "
+                    "Introduce yourself in your first response. "
                     "Keep answers short and concise."
-                )
+                ),
             }
         ]
 
-        self.total_tokens = 0
-        self.input_tokens = 0
-        self.output_tokens = 0
-        self.iteration = 0
+    def bot(self, user_message):
+        self.messages.append({"role": "user", "content": user_message})
 
-    def trim_messages(self, max_number=4):
+        try:
+            response = self.client.chat.completions.create(
+                model=self.model,
+                messages=self.messages,
+                temperature=0.7,
+            )
+        except AuthenticationError as exc:
+            # Don't print the API key or request headers.
+            self.messages.pop()
+            raise RuntimeError(
+                "Groq rejected the API key (401). Revoke the exposed key, "
+                "create a new Groq key, and update .env."
+            ) from exc
+        except APIError:
+            self.messages.pop()
+            raise
 
-        if len(self.messages) < max_number:
-            return
-
-        system_messages = [
-            m for m in self.messages if m["role"] == "system"
-        ]
-
-        other_messages = [
-            m for m in self.messages if m["role"] != "system"
-        ]
-
-        trimmed_messages = other_messages[-max_number:]
-
-        self.messages = [
-            *system_messages,
-            *trimmed_messages
-        ]
-
-    def summarize_messages(self):
-
-        if self.iteration % 5 != 0:
-            return
-
-        system_messages = [
-            m for m in self.messages if m["role"] == "system"
-        ]
-
-        other_messages = [
-            m for m in self.messages if m["role"] != "system"
-        ]
-
-        if len(other_messages) < 5:
-            return
-
-        early_messages = other_messages[:5]
-        last_messages = other_messages[5:]
-
-        response = self.llm.chat.completions.create(
-            model="llama-3.3-70b-versatile",
-            temperature=0.5,
-            messages=[
-                {
-                    "role": "system",
-                    "content": "Summarize these messages concisely."
-                },
-                *early_messages
-            ]
-        )
-
-        summarized_message = {
-            "role": "system",
-            "content":
-                f"Summary: {response.choices[0].message.content}"
-        }
-
-        self.messages = [
-            *system_messages,
-            summarized_message,
-            *last_messages
-        ]
-
-        print("\nSummarization successful\n")
-
-    def bot(self, message):
-
-        self.messages.append(
-            {
-                "role": "user",
-                "content": message
-            }
-        )
-
-        response = self.llm.chat.completions.create(
-            model="llama-3.3-70b-versatile",
-            messages=self.messages,
-            temperature=0.7,
-            stream=True
-        )
-
-        response_text = ""
-
-        for chunk in response:
-
-            if chunk.choices:
-
-                delta = chunk.choices[0].delta.content
-
-                if delta:
-                    print(delta, end="", flush=True)
-                    response_text += delta
-                    time.sleep(0.02)
-
-        print()
-
-        self.messages.append(
-            {
-                "role": "assistant",
-                "content": response_text
-            }
-        )
-
-        self.summarize_messages()
-
-        return response_text
+        answer = response.choices[0].message.content or ""
+        self.messages.append({"role": "assistant", "content": answer})
+        print(f"\nNeon Bot: {answer}\n")
+        return answer
 
     def chat(self):
+        print("Neon Bot is ready. Type q to quit.")
 
         while True:
-
-            self.iteration += 1
-
-            user_input = input(
-                '\nAsk something (type "q" to terminate): '
-            ).strip()
+            user_input = input('\nAsk something (type "q" to quit): ').strip()
 
             if user_input.lower() == "q":
-
-                print("Good Luck")
+                print("Goodbye!")
                 break
 
-            token_count = len(user_input.split())
-
-            if token_count > 100:
-
-                print(
-                    "Prompt too long. Please use fewer words."
-                )
+            if not user_input:
+                print("Please enter a message.")
                 continue
 
-            if self.total_tokens > 10000:
-
-                print(
-                    "Token limit exceeded."
-                )
-                break
+            if len(user_input.split()) > 100:
+                print("Prompt too long. Please use 100 words or fewer.")
+                continue
 
             try:
                 self.bot(user_input)
-
-            except Exception as e:
-                print("\nError:")
-                print(e)
+            except Exception as exc:
+                print(f"\nError: {exc}")
 
     def report(self):
-
-        print("\nConversation History:\n")
-
-        for message in self.messages:
-            print(message)
-
-        print(f"\nConsumed tokens: {self.total_tokens}")
+        print(f"\nConversation messages: {len(self.messages)}")
 
 
 def main():
-    bot = ChatBot()
-    bot.chat()
-    bot.report()
+    try:
+        bot = ChatBot()
+        bot.chat()
+        bot.report()
+    except Exception as exc:
+        print(f"Startup error: {exc}")
 
 
 if __name__ == "__main__":
